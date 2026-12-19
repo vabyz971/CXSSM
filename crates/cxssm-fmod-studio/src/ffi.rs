@@ -16,7 +16,10 @@ type Ptr = *mut c_void;
 
 pub(crate) const OUTPUT_AUTODETECT: i32 = 0;
 pub(crate) const OUTPUT_NOSOUND_NRT: i32 = 4;
-pub(crate) const STUDIO_INIT_SYNCHRONOUS_UPDATE: u32 = 0x2;
+/// `FMOD_STUDIO_INIT_ALLOW_MISSING_PLUGINS` : charge les banques même si un plugin qu'elles
+/// utilisent est absent (ses instruments restent muets). Ex. « CarX Granular Engine »
+/// des banques V8, V6, V12, I6, introuvable sur macOS (le jeu n'y existe pas).
+pub(crate) const STUDIO_INIT_ALLOW_MISSING_PLUGINS: u32 = 0x2;
 const LOAD_MEMORY: i32 = 0; // FMOD_STUDIO_LOAD_MEMORY : FMOD copie les octets
 const STOP_IMMEDIATE: i32 = 1;
 const TIMEUNIT_PCM: u32 = 2;
