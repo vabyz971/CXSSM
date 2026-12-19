@@ -72,9 +72,18 @@ acceleration and full deceleration): CXSSM tracks the RPM in the recording, pick
 closest to each loop's natural RPM, corrects its pitch and cuts a seamless loop of whole
 engine cycles. **Generate all of the car's tracks** does it for every loop of the car.
 
+The Edit tab also has a **5-band equalizer** (low shelf, three bells, high shelf; ±18 dB each).
+Drag a point of the graph to change its frequency (↔) and gain (↕), use the mouse wheel for its
+width (Q), double-click to reset it, or click a value to type it (`2.5k` works for 2,500 Hz).
+The switch bypasses the equalizer to compare before / after, and **⧉** opens it in a separate,
+larger window that follows the sound selected in the main window. The sound's spectrum is drawn
+behind the curve; if the boosted sound clips, the Edit tab says so. While an edited sound is
+played with **Play**, equalizer changes are heard live (the engine simulator gets them once the
+sound is rendered).
+
 Several sounds can be selected at once (Ctrl / Cmd + click to add or remove, Shift + click for
-a range, Ctrl+A for the whole list): the volume and pitch set in the Edit tab then apply to all
-of them. Every change can be undone and redone (Ctrl+Z, Ctrl+Shift+Z, or the arrows in the app
+a range, Ctrl+A for the whole list): the volume, pitch and equalizer set in the Edit tab then
+apply to all of them. Every change can be undone and redone (Ctrl+Z, Ctrl+Shift+Z, or the arrows in the app
 bar).
 
 Cars that use a replaced sound — including cars sharing a sound with the one you edited — get a
@@ -317,6 +326,8 @@ ui/rpm_simulator.rs  RPM readout, tach, load, limiter, throttle and sweep
 ui/sound_list.rs   sounds of the selection: spectrum + RPM range, live volume/pitch
 ui/side_panel.rs   collapsible panel: Info / Edit / Import-Export tabs
 ui/track_editor.rs Edit tab: source, recordings, volume / pitch sliders
+ui/equalizer.rs    5-band equalizer: response graph, draggable bands, band cards
+ui/eq_window.rs    the equalizer in its own window
 ui/project_dialog.rs  Project window: folder content, game state, install / restore
 ui/preferences.rs  modal dialog with section navigation
 ```

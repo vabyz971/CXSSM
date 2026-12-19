@@ -37,6 +37,8 @@ pub type SoundMap = Result<Vec<MapEntry>, SharedString>;
 
 pub struct EngineState {
     lib: Option<FmodLibHandle>,
+    /// Relance du simulateur demandée (voir `refresh_modded_engine`).
+    refresh_gen: u64,
     pub error: Option<SharedString>,
     data: Option<EngineData>,
     pub events: Vec<EngineEvent>,
@@ -72,6 +74,7 @@ impl Default for EngineState {
     fn default() -> Self {
         Self {
             lib: None,
+            refresh_gen: 0,
             error: None,
             data: None,
             events: Vec::new(),
@@ -486,11 +489,25 @@ impl AppState {
     /// Le simulateur joue le mod : il redémarre pour entendre une modification.
     /// Appelé à chaque changement des sons remplacés : cartographie aussi les voitures
     /// des banques touchées (indicateur « modifiée » dans l'arborescence).
+    /// Des sons remplacés ont changé : le simulateur (s'il joue le mod) est relancé avec
+    /// eux. Regroupé : plusieurs rendus rapprochés (sélection, réglages successifs) ne
+    /// réencodent la banque qu'une fois, 300 ms après le dernier.
     pub(super) fn refresh_modded_engine(&mut self, cx: &mut Context<Self>) {
-        if self.engine.use_mod && self.engine.sim.take().is_some() {
-            self.start_engine(cx);
-        }
-        self.ensure_map(cx);
+        self.engine.refresh_gen += 1;
+        let gen = self.engine.refresh_gen;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+            let _ = this.update(cx, |s, cx| {
+                if s.engine.refresh_gen != gen {
+                    return;
+                }
+                if s.engine.use_mod && s.engine.sim.take().is_some() {
+                    s.start_engine(cx);
+                }
+                s.ensure_map(cx);
+            });
+        })
+        .detach();
     }
 
     pub fn set_use_mod(&mut self, on: bool, cx: &mut Context<Self>) {

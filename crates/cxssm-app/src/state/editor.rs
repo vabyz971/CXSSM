@@ -13,15 +13,18 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use cxssm_core::engine::MapEntry;
+use cxssm_core::eq::{self, Equalizer};
 use cxssm_core::generator::{self as gen, LoopSpec, Recording, RpmTrack};
 use cxssm_core::{Language, SoundRef};
-use gpui::{AppContext as _, Bounds, Context, Pixels};
+use gpui::{AppContext as _, Bounds, Context, Pixels, Point};
 
 use super::{AppState, Leaf};
 
 /// Plages des curseurs (et des valeurs saisies au clavier).
 pub const GAIN_RANGE: (f32, f32) = (-100., 100.);
 pub const PITCH_RANGE: (f32, f32) = (-100., 100.);
+/// Plage verticale affichée par le graphique de l'égaliseur (± dB).
+pub const EQ_VIEW_DB: f32 = 20.;
 
 /// Saisie au clavier de la valeur d'un curseur.
 #[derive(Debug, Clone, PartialEq)]
@@ -92,6 +95,7 @@ pub struct SoundEdit {
     pub gain_db: f32,
     /// Hauteur en demi-tons.
     pub semitones: f32,
+    pub eq: Equalizer,
     /// Incrémenté à chaque changement : un rendu périmé est ignoré.
     pub version: u64,
     /// Version actuellement rendue (et utilisée comme remplacement).
@@ -102,12 +106,12 @@ pub struct SoundEdit {
 
 impl SoundEdit {
     fn new(source: Source) -> Self {
-        Self { source, gain_db: 0., semitones: 0., version: 0, rendered: None, note: None }
+        Self { source, gain_db: 0., semitones: 0., eq: Equalizer::default(), version: 0, rendered: None, note: None }
     }
 
     /// Réglages relus d'un projet : la piste rendue existe déjà.
-    pub(super) fn restored(source: Source, gain_db: f32, semitones: f32) -> Self {
-        Self { gain_db, semitones, rendered: Some(0), ..Self::new(source) }
+    pub(super) fn restored(source: Source, gain_db: f32, semitones: f32, eq: Equalizer) -> Self {
+        Self { gain_db, semitones, eq, rendered: Some(0), ..Self::new(source) }
     }
 
     pub fn pitch_ratio(&self) -> f32 {
@@ -117,6 +121,24 @@ impl SoundEdit {
     pub fn rendering(&self) -> bool {
         self.rendered != Some(self.version) && !matches!(self.note, Some(Err(_)))
     }
+}
+
+/// Réglages dont dépend un son rendu avant égaliseur (voir [`Dry`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DryKey {
+    pub source: Source,
+    pub gain_db: f32,
+    pub semitones: f32,
+}
+
+/// Dernier rendu d'un son **avant** égaliseur : la pré-écoute le filtre en direct, si
+/// bien que les réglages de l'égaliseur s'entendent pendant qu'on les change.
+#[derive(Clone)]
+pub struct Dry {
+    pub key: DryKey,
+    pub pcm: Arc<Vec<i16>>,
+    pub rate: u32,
+    pub channels: u16,
 }
 
 /// Choix de la source dans l'onglet Édition.
@@ -144,6 +166,16 @@ pub enum Slider {
     Pitch,
     /// Régime du passage de l'enregistrement.
     Passage,
+    /// Égaliseur : fréquence, gain et largeur d'une bande.
+    EqFreq(usize),
+    EqGain(usize),
+    EqQ(usize),
+}
+
+impl Slider {
+    pub fn is_eq(self) -> bool {
+        matches!(self, Slider::EqFreq(_) | Slider::EqGain(_) | Slider::EqQ(_))
+    }
 }
 
 #[derive(Default)]
@@ -152,8 +184,16 @@ pub struct Editor {
     pub takes: [Option<Take>; 2],
     pub loading: [bool; 2],
     pub edits: HashMap<SoundRef, SoundEdit>,
+    /// Rendus avant égaliseur, pour la pré-écoute en direct.
+    pub dry: HashMap<SoundRef, Dry>,
     /// Pistes des curseurs (mémorisées au rendu pour le glisser) : gain, hauteur, passage.
     pub tracks: [Rc<Cell<Bounds<Pixels>>>; 3],
+    /// Zone du graphique de l'égaliseur (mémorisée au rendu pour le glisser des bandes).
+    pub eq_graph: Rc<Cell<Bounds<Pixels>>>,
+    /// Bande de l'égaliseur sélectionnée.
+    pub eq_band: usize,
+    /// Dernier réglage de largeur à la molette : les crans rapprochés forment une seule action.
+    eq_wheel: Option<std::time::Instant>,
     counter: u64,
 }
 
@@ -163,7 +203,12 @@ impl Editor {
     }
 
     pub fn track(&self, slider: Slider) -> &Rc<Cell<Bounds<Pixels>>> {
-        &self.tracks[slider as usize]
+        match slider {
+            Slider::Gain => &self.tracks[0],
+            Slider::Pitch => &self.tracks[1],
+            Slider::Passage => &self.tracks[2],
+            Slider::EqFreq(_) | Slider::EqGain(_) | Slider::EqQ(_) => &self.eq_graph,
+        }
     }
 }
 
@@ -173,6 +218,7 @@ fn slider_name(slider: Slider) -> (&'static str, &'static str) {
         Slider::Gain => ("Volume", "Volume"),
         Slider::Pitch => ("Hauteur", "Pitch"),
         Slider::Passage => ("Passage", "Passage"),
+        Slider::EqFreq(_) | Slider::EqGain(_) | Slider::EqQ(_) => ("Égaliseur", "Equalizer"),
     }
 }
 
@@ -367,6 +413,7 @@ impl AppState {
 
     pub(super) fn forget_edit(&mut self, r: SoundRef) {
         self.editor.edits.remove(&r);
+        self.editor.dry.remove(&r);
     }
 
     /// Curseur sous la souris : met à jour la valeur (le rendu se fait au relâchement).
@@ -391,6 +438,8 @@ impl AppState {
                     *rpm = (lerp(range) / 10.).round() * 10.;
                 }
             }
+            // Égaliseur : réglé dans son graphique (voir `eq_drag`).
+            Slider::EqFreq(_) | Slider::EqGain(_) | Slider::EqQ(_) => {}
         }
     }
 
@@ -421,6 +470,7 @@ impl AppState {
                     Slider::Gain => e.gain_db = 0.,
                     Slider::Pitch => e.semitones = 0.,
                     Slider::Passage => continue,
+                    Slider::EqFreq(_) | Slider::EqGain(_) | Slider::EqQ(_) => e.eq = Equalizer::default(),
                 }
                 self.render_edit(t, cx);
             }
@@ -445,12 +495,15 @@ impl AppState {
                     *rpm = v;
                 }
             }
+            Slider::EqFreq(_) | Slider::EqGain(_) | Slider::EqQ(_) => edit.eq = Equalizer::default(),
         }
         self.render_edit(r, cx);
     }
 
     /// Rend l'édition du son en WAV (en arrière-plan) et en fait son remplacement.
     pub fn render_edit(&mut self, r: SoundRef, cx: &mut Context<Self>) {
+        // La pré-écoute en direct prend tout de suite les nouveaux réglages d'égaliseur.
+        self.push_live_eq(cx);
         let native = self.native_rpm(r);
         // Le passage reste dans la plage utilisable (elle dépend de la hauteur réglée).
         let clamp = match self.editor.edits.get(&r) {
@@ -470,10 +523,15 @@ impl AppState {
         edit.version = stamp;
         edit.note = None;
         let (version, source, gain_db, pitch) = (edit.version, edit.source.clone(), edit.gain_db, edit.pitch_ratio());
+        let eq = edit.eq.clone();
+        let flat = eq.is_flat();
+        let key = DryKey { source: source.clone(), gain_db, semitones: edit.semitones };
 
         // Son d'origine sans réglage : plus de remplacement.
-        if source == Source::Original && gain_db == 0. && pitch == 1. {
+        if source == Source::Original && gain_db == 0. && pitch == 1. && flat {
             edit.rendered = Some(version);
+            self.editor.dry.remove(&r);
+            self.stop_replacement(&[r], cx);
             let had = self.project.as_mut().is_some_and(|p| p.replacements.contains_key(&r));
             if let Some(p) = self.project.as_mut() {
                 p.clear_replacement(r);
@@ -487,7 +545,7 @@ impl AppState {
         }
         // Fichier sans réglage : utilisé tel quel.
         if let Source::File(path) = &source {
-            if gain_db == 0. && pitch == 1. {
+            if gain_db == 0. && pitch == 1. && flat {
                 edit.rendered = Some(version);
                 let path = path.clone();
                 if let Some(p) = self.project.as_mut() {
@@ -524,7 +582,7 @@ impl AppState {
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_spawn(async move {
-                    let (g, note) = match (&source, take) {
+                    let (mut g, mut note) = match (&source, take) {
                         (Source::Recording { rpm, .. }, Some((rec, track))) => {
                             let native = native.ok_or("régime naturel inconnu (carte de la voiture absente)")?;
                             let rms = gen::sample_rms(codec, &sample).map_err(|e| e.to_string())?;
@@ -560,33 +618,46 @@ impl AppState {
                         }
                         _ => return Err("enregistrement absent".to_string()),
                     };
+                    // Égaliseur (le son d'avant est gardé pour la pré-écoute en direct),
+                    // puis avertissement si le son sature.
+                    let dry = (Arc::new(g.pcm.clone()), g.rate, g.channels);
+                    let clipped = gen::apply_eq(&mut g, &eq);
+                    if clipped > 0.0005 {
+                        let warn = match lang {
+                            Language::Fr => format!("Égaliseur : {:.1} % du son sature, baissez le volume ou les bandes", clipped * 100.),
+                            Language::En => format!("Equalizer: {:.1} % of the sound clips, lower the volume or the bands", clipped * 100.),
+                        };
+                        note = if note.is_empty() { warn } else { format!("{note}\n{warn}") };
+                    }
                     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
                     gen::write_wav(&out, &g).map_err(|e| e.to_string())?;
-                    Ok::<_, String>((out, note))
+                    Ok::<_, String>((out, note, dry))
                 })
                 .await;
             let _ = this.update(cx, |s, cx| {
                 let current = s.editor.edits.get(&r).is_some_and(|e| e.version == version);
                 if !current {
                     // Rendu périmé : un plus récent est en cours.
-                    if let (Ok((path, _)), Some(_)) = (&res, &final_path) {
+                    if let (Ok((path, _, _)), Some(_)) = (&res, &final_path) {
                         let _ = std::fs::remove_file(path);
                     }
                     return;
                 }
                 // Piste définitive du son (projet).
-                let res = res.and_then(|(path, note)| match &final_path {
-                    Some(f) => std::fs::rename(&path, f).map(|_| (f.clone(), note)).map_err(|e| e.to_string()),
-                    None => Ok((path, note)),
+                let res = res.and_then(|(path, note, dry)| match &final_path {
+                    Some(f) => std::fs::rename(&path, f).map(|_| (f.clone(), note, dry)).map_err(|e| e.to_string()),
+                    None => Ok((path, note, dry)),
                 });
                 let Some(edit) = s.editor.edits.get_mut(&r) else { return };
                 match res {
-                    Ok((path, note)) => {
+                    Ok((path, note, (pcm, rate, channels))) => {
                         edit.rendered = Some(version);
                         edit.note = (!note.is_empty()).then_some(Ok(note));
                         if let Some(p) = s.project.as_mut() {
                             p.set_replacement(r, path);
                         }
+                        s.editor.dry.insert(r, Dry { key, pcm, rate, channels });
+                        s.on_rendered(r, cx);
                         s.refresh_modded_engine(cx);
                         s.project_changed(true);
                     }
@@ -611,11 +682,25 @@ impl AppState {
 
     /// Clic sur la valeur d'un curseur : ouvre sa saisie au clavier.
     pub fn begin_value_edit(&mut self, r: SoundRef, slider: Slider, cx: &mut Context<Self>) {
-        let v = self.editor.edits.get(&r).map_or(0., |e| match slider {
-            Slider::Gain => e.gain_db,
-            Slider::Pitch => e.semitones,
-            Slider::Passage => 0.,
-        });
+        let eq0 = Equalizer::default();
+        let v = self.editor.edits.get(&r).map_or_else(
+            || match slider {
+                Slider::EqFreq(b) => eq0.bands[b].freq,
+                Slider::EqQ(b) => eq0.bands[b].q,
+                _ => 0.,
+            },
+            |e| match slider {
+                Slider::Gain => e.gain_db,
+                Slider::Pitch => e.semitones,
+                Slider::Passage => 0.,
+                Slider::EqFreq(b) => e.eq.bands[b].freq,
+                Slider::EqGain(b) => e.eq.bands[b].gain_db,
+                Slider::EqQ(b) => e.eq.bands[b].q,
+            },
+        );
+        if let Slider::EqFreq(b) | Slider::EqGain(b) | Slider::EqQ(b) = slider {
+            self.editor.eq_band = b;
+        }
         let text = format!("{v:.2}").trim_end_matches('0').trim_end_matches('.').to_string();
         let text = if text == "-0" { "0".into() } else { text };
         self.value_edit = Some(ValueEdit { slider, text, fresh: true });
@@ -638,7 +723,7 @@ impl AppState {
             }
             _ if m.control || m.platform || m.alt => return false,
             _ => match k.key_char.as_deref() {
-                Some(c) if c.len() == 1 && "0123456789.,-+".contains(c) => {
+                Some(c) if c.len() == 1 && "0123456789.,-+kK".contains(c) => {
                     if edit.fresh {
                         edit.text.clear();
                     }
@@ -662,11 +747,20 @@ impl AppState {
         let Some(ValueEdit { slider, text, .. }) = self.value_edit.take() else { return };
         cx.notify();
         let Some(r) = self.sound else { return };
-        let Ok(v) = text.trim().replace(',', ".").parse::<f32>() else { return };
+        // « 2k » ou « 2,5 k » : kilohertz.
+        let t = text.trim().replace(',', ".").to_lowercase();
+        let (t, mul) = match t.strip_suffix('k') {
+            Some(t) => (t.trim().to_string(), 1000.),
+            None => (t, 1.),
+        };
+        let Ok(v) = t.parse::<f32>().map(|v| v * mul) else { return };
         let (range, step) = match slider {
             Slider::Gain => (GAIN_RANGE, 10.),
             Slider::Pitch => (PITCH_RANGE, 100.),
             Slider::Passage => return,
+            Slider::EqFreq(_) => (eq::FREQ_RANGE, 1.),
+            Slider::EqGain(_) => (eq::GAIN_RANGE, 10.),
+            Slider::EqQ(_) => (eq::Q_RANGE, 100.),
         };
         let v = (v.clamp(range.0, range.1) * step).round() / step;
         self.begin_slide(r, slider);
@@ -675,6 +769,9 @@ impl AppState {
             Slider::Gain => edit.gain_db = v,
             Slider::Pitch => edit.semitones = v,
             Slider::Passage => {}
+            Slider::EqFreq(b) => edit.eq.bands[b].freq = v,
+            Slider::EqGain(b) => edit.eq.bands[b].gain_db = v,
+            Slider::EqQ(b) => edit.eq.bands[b].q = v,
         }
         self.finish_slide(slider, cx);
     }
@@ -693,7 +790,7 @@ impl AppState {
     pub fn finish_slide(&mut self, slider: Slider, cx: &mut Context<Self>) {
         let Some(r) = self.sound else { return };
         let Some(e) = self.editor.edits.get(&r) else { return };
-        let (gain, semis) = (e.gain_db, e.semitones);
+        let (gain, semis, eq) = (e.gain_db, e.semitones, e.eq.clone());
         for t in self.slider_targets(r, slider) {
             if t != r {
                 self.ensure_edit(t);
@@ -701,6 +798,8 @@ impl AppState {
                 match slider {
                     Slider::Gain if e.gain_db != gain => e.gain_db = gain,
                     Slider::Pitch if e.semitones != semis => e.semitones = semis,
+                    // Égaliseur : toutes ses bandes sont recopiées.
+                    Slider::EqFreq(_) | Slider::EqGain(_) | Slider::EqQ(_) if e.eq != eq => e.eq = eq.clone(),
                     _ => continue,
                 }
             }
@@ -713,6 +812,7 @@ impl AppState {
         let sel = self.selected();
         let (fr, en) = self.action_label("Restaurer l'original", "Restore original", sel.len());
         self.checkpoint(fr, en);
+        self.stop_replacement(&sel, cx);
         for r in sel {
             self.forget_edit(r);
             if let Some(p) = self.project.as_mut() {
@@ -746,6 +846,110 @@ impl AppState {
             format!("Generating {done} track(s) from the recordings (details in each sound's Edit tab)"),
             cx,
         );
+    }
+
+    /// Clic dans le graphique de l'égaliseur : sélectionne la bande la plus proche, et la
+    /// renvoie si le clic tombe sur sa poignée (à 24 px près).
+    pub fn eq_hit(&mut self, r: SoundRef, pos: Point<Pixels>) -> Option<usize> {
+        let (i, d) = self.eq_nearest(r, pos)?;
+        self.editor.eq_band = i;
+        (d <= 24.).then_some(i)
+    }
+
+    /// Poignée de bande la plus proche de `pos`, et sa distance (px).
+    pub fn eq_nearest(&self, r: SoundRef, pos: Point<Pixels>) -> Option<(usize, f32)> {
+        let b = self.editor.eq_graph.get();
+        if b.size.width <= gpui::px(0.) || b.size.height <= gpui::px(0.) {
+            return None;
+        }
+        let eq = self.editor.edits.get(&r).map(|e| e.eq.clone()).unwrap_or_default();
+        let node = |i: usize| {
+            let band = eq.bands[i];
+            let x = b.origin.x + b.size.width * eq::x_of(band.freq);
+            let y = b.origin.y + b.size.height * (0.5 - band.gain_db / (2. * EQ_VIEW_DB));
+            ((x - pos.x) / gpui::px(1.)).hypot((y - pos.y) / gpui::px(1.))
+        };
+        (0..eq::BANDS).map(|i| (i, node(i))).min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    /// Début du glisser d'une bande.
+    pub fn eq_grab(&mut self, r: SoundRef, band: usize) {
+        self.begin_slide(r, Slider::EqGain(band));
+        self.drag = Some(super::Drag::Eq(band));
+    }
+
+    /// Glisser d'une bande : horizontal pour la fréquence, vertical pour le gain.
+    pub fn eq_drag(&mut self, band: usize, pos: Point<Pixels>) {
+        let Some(r) = self.sound else { return };
+        let b = self.editor.eq_graph.get();
+        if b.size.width <= gpui::px(0.) || b.size.height <= gpui::px(0.) {
+            return;
+        }
+        let tx = ((pos.x - b.origin.x) / b.size.width).clamp(0., 1.);
+        let ty = ((pos.y - b.origin.y) / b.size.height).clamp(0., 1.);
+        let Some(edit) = self.editor.edits.get_mut(&r) else { return };
+        let band = &mut edit.eq.bands[band];
+        band.freq = eq::round_freq(eq::freq_at(tx));
+        let g = ((0.5 - ty) * 2. * EQ_VIEW_DB).clamp(eq::GAIN_RANGE.0, eq::GAIN_RANGE.1);
+        // Aimanté à 0 dB.
+        band.gain_db = if g.abs() < 0.4 { 0. } else { (g * 10.).round() / 10. };
+    }
+
+
+    /// Molette sur la poignée d'une bande : sa largeur (Q). Le son n'est rendu qu'à la fin
+    /// du geste (400 ms sans cran).
+    pub fn eq_wheel(&mut self, r: SoundRef, band: usize, dy: f32, cx: &mut Context<Self>) {
+        if dy == 0. {
+            return;
+        }
+        self.editor.eq_band = band;
+        let now = std::time::Instant::now();
+        // Une action d'annulation par geste de molette (crans à moins de 0,8 s).
+        if self.editor.eq_wheel.is_none_or(|t| now.duration_since(t).as_secs_f32() > 0.8) {
+            self.begin_slide(r, Slider::EqQ(band));
+        } else {
+            self.ensure_edit(r);
+        }
+        self.editor.eq_wheel = Some(now);
+        let Some(edit) = self.editor.edits.get_mut(&r) else { return };
+        let q = &mut edit.eq.bands[band].q;
+        *q = ((*q * (1.0f32 + 0.004 * dy.abs()).powf(-dy.signum())).clamp(eq::Q_RANGE.0, eq::Q_RANGE.1) * 100.).round() / 100.;
+        self.push_live_eq(cx);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
+            let _ = this.update(cx, |s, cx| {
+                let idle = s.editor.eq_wheel.is_some_and(|t| t.elapsed().as_millis() >= 380);
+                if idle && s.sound == Some(r) {
+                    s.editor.eq_wheel = None;
+                    s.finish_slide(Slider::EqQ(band), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Double-clic sur une bande : son gain revient à 0 dB.
+    pub fn eq_reset_band(&mut self, r: SoundRef, band: usize, cx: &mut Context<Self>) {
+        self.begin_slide(r, Slider::EqGain(band));
+        if let Some(e) = self.editor.edits.get_mut(&r) {
+            e.eq.bands[band] = Equalizer::default().bands[band];
+        }
+        self.finish_slide(Slider::EqGain(band), cx);
+    }
+
+    /// Contourne l'égaliseur (ou le rétablit) pour le son et la sélection.
+    pub fn toggle_eq_bypass(&mut self, r: SoundRef, cx: &mut Context<Self>) {
+        let band = self.editor.eq_band;
+        self.begin_slide(r, Slider::EqGain(band));
+        if let Some(e) = self.editor.edits.get_mut(&r) {
+            e.eq.bypass = !e.eq.bypass;
+        }
+        self.finish_slide(Slider::EqGain(band), cx);
+    }
+
+    pub fn select_eq_band(&mut self, band: usize, cx: &mut Context<Self>) {
+        self.editor.eq_band = band.min(eq::BANDS - 1);
+        cx.notify();
     }
 
     /// Un rendu est en cours.

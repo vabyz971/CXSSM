@@ -23,7 +23,7 @@ fn main() {
     Application::new().with_assets(assets::Assets).run(move |cx: &mut App| {
         assets::load_fonts(cx);
         let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
-        cx.open_window(
+        let main = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 app_id: Some("cxssm".into()),
@@ -40,6 +40,13 @@ fn main() {
             },
         )
         .expect("ouverture de la fenêtre");
+        // Fenêtre principale fermée : l'application se termine (fenêtre de l'égaliseur comprise).
+        cx.on_window_closed(move |cx| {
+            if !cx.windows().contains(&main.into()) {
+                cx.quit();
+            }
+        })
+        .detach();
         cx.activate(true);
     });
 }

@@ -33,6 +33,7 @@ fn slider_row(s: &AppState, state: &Entity<AppState>, r: SoundRef, which: Slider
         Slider::Gain => "sl-gain",
         Slider::Pitch => "sl-pitch",
         Slider::Passage => "sl-passage",
+        Slider::EqFreq(_) | Slider::EqGain(_) | Slider::EqQ(_) => "sl-eq",
     };
     let st = state.clone();
     let down = move |e: &MouseDownEvent, _: &mut gpui::Window, cx: &mut gpui::App| {
@@ -74,12 +75,16 @@ fn slider_row(s: &AppState, state: &Entity<AppState>, r: SoundRef, which: Slider
 
 /// Valeur d'un curseur. Volume et hauteur : un clic ouvre un champ pour la saisir au
 /// clavier (Entrée ou clic ailleurs pour valider, Échap pour annuler).
-fn value_field(s: &AppState, state: &Entity<AppState>, r: SoundRef, which: Slider, text: String) -> gpui::AnyElement {
-    let (id, unit) = match which {
-        Slider::Gain => ("val-gain", "dB"),
-        Slider::Pitch => ("val-pitch", s.t("demi-tons", "semitones")),
+pub(super) fn value_field(s: &AppState, state: &Entity<AppState>, r: SoundRef, which: Slider, text: String) -> gpui::AnyElement {
+    let (id, unit): (SharedString, &str) = match which {
+        Slider::Gain => ("val-gain".into(), "dB"),
+        Slider::Pitch => ("val-pitch".into(), s.t("demi-tons", "semitones")),
         Slider::Passage => return mono(text).into_any_element(),
+        Slider::EqFreq(b) => (format!("val-eqf-{b}").into(), "Hz"),
+        Slider::EqGain(b) => (format!("val-eqg-{b}").into(), "dB"),
+        Slider::EqQ(b) => (format!("val-eqq-{b}").into(), ""),
     };
+    let compact = which.is_eq();
     let focus = s.value_focus.clone();
     match s.value_edit.as_ref().filter(|e| e.slider == which) {
         Some(edit) => {
@@ -95,7 +100,7 @@ fn value_field(s: &AppState, state: &Entity<AppState>, r: SoundRef, which: Slide
                         .track_focus(&focus)
                         .flex()
                         .items_center()
-                        .min_w(px(64.))
+                        .min_w(px(if compact { 44. } else { 64. }))
                         .h(px(24.))
                         .px(px(6.))
                         .rounded(theme::RADIUS_SM)
@@ -118,7 +123,7 @@ fn value_field(s: &AppState, state: &Entity<AppState>, r: SoundRef, which: Slide
                         })
                         .on_mouse_down_out(move |_, _, cx| st_out.update(cx, |s, cx| s.commit_value_edit(cx))),
                 )
-                .child(div().text_size(theme::TEXT_SM).text_color(theme::text_dim()).child(unit))
+                .when(!unit.is_empty(), |d| d.child(div().text_size(theme::TEXT_SM).text_color(theme::text_dim()).child(unit)))
                 .into_any_element()
         }
         None => {
@@ -130,7 +135,7 @@ fn value_field(s: &AppState, state: &Entity<AppState>, r: SoundRef, which: Slide
                 .cursor_text()
                 .hover(|d| d.bg(theme::field()))
                 .tooltip(tooltip(s.t("Cliquez pour saisir une valeur précise", "Click to type an exact value")))
-                .child(mono(text))
+                .child(mono(text).when(compact, |d| d.text_size(theme::TEXT_SM)))
                 .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
                     window.focus(&focus);
                     st.update(cx, |s, cx| s.begin_value_edit(r, which, cx));
@@ -285,6 +290,7 @@ fn render_many(s: &AppState, state: &Entity<AppState>, r: SoundRef, sel: &[Sound
                 .when(more > 0, |d| d.child(hint(s.tf(format!("et {more} autre(s)"), format!("and {more} more"))))),
         )
         .child(adjustments(s, state, r, true))
+        .child(super::equalizer::panel(s, state, r, false))
         .child(
             div()
                 .flex()
@@ -441,10 +447,11 @@ pub fn render(s: &AppState, state: &Entity<AppState>, r: SoundRef) -> gpui::Div 
                 .flex()
                 .gap(theme::GAP_SM)
                 .child(
-                    disabled(button("play-new").flex_1().h(theme::BUTTON_H), !replaced)
+                    // « Arrêter » reste toujours actif pendant l'écoute.
+                    disabled(button("play-new").flex_1().h(theme::BUTTON_H), !replaced && !playing_new)
                         .child(icon(if playing_new { Icon::Stop } else { Icon::Play }, px(12.), theme::text()))
                         .child(if playing_new { s.t("Arrêter", "Stop") } else { s.t("Écouter", "Play") })
-                        .when(replaced, |b| b.on_click(on(state, move |s, cx| s.toggle_replacement(r, cx)))),
+                        .when(replaced || playing_new, |b| b.on_click(on(state, move |s, cx| s.toggle_replacement(r, cx)))),
                 )
                 .child(
                     disabled(button("restore").h(theme::BUTTON_H), !replaced && edit.is_none())
@@ -502,6 +509,7 @@ pub fn render(s: &AppState, state: &Entity<AppState>, r: SoundRef) -> gpui::Div 
         .when(is_car, |d| d.child(recordings(s, state)))
         .child(source)
         .child(settings)
+        .child(super::equalizer::panel(s, state, r, false))
         .child(result)
         .child(format)
 }

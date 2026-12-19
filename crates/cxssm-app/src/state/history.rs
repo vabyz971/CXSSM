@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+use cxssm_core::eq::Equalizer;
 use cxssm_core::SoundRef;
 use gpui::Context;
 
@@ -23,12 +24,13 @@ struct EditState {
     source: Source,
     gain_db: f32,
     semitones: f32,
+    eq: Equalizer,
 }
 
 impl EditState {
     /// Le son doit être rendu (pas seulement un fichier ou l'original tels quels).
     fn needs_render(&self) -> bool {
-        !(self.gain_db == 0. && self.semitones == 0. && matches!(self.source, Source::Original | Source::File(_)))
+        !(self.gain_db == 0. && self.semitones == 0. && self.eq.is_flat() && matches!(self.source, Source::Original | Source::File(_)))
     }
 }
 
@@ -78,7 +80,7 @@ impl AppState {
                 .editor
                 .edits
                 .iter()
-                .map(|(r, e)| (*r, EditState { source: e.source.clone(), gain_db: e.gain_db, semitones: e.semitones }))
+                .map(|(r, e)| (*r, EditState { source: e.source.clone(), gain_db: e.gain_db, semitones: e.semitones, eq: e.eq.clone() }))
                 // L'original sans réglage équivaut à aucune édition.
                 .filter(|(_, e)| !(e.source == Source::Original && !e.needs_render()))
                 .collect(),
@@ -148,6 +150,9 @@ impl AppState {
 
     fn restore_snapshot(&mut self, target: Snapshot, cx: &mut Context<Self>) {
         let current = self.snapshot();
+        // Le son de remplacement écouté disparaît : son écoute s'arrête.
+        let gone: Vec<SoundRef> = current.replacements.keys().filter(|r| !target.replacements.contains_key(r)).copied().collect();
+        self.stop_replacement(&gone, cx);
         let Some(p) = self.project.as_mut() else { return };
 
         let keys: BTreeSet<SoundRef> = current.replacements.keys().chain(target.replacements.keys()).copied().collect();
@@ -167,7 +172,7 @@ impl AppState {
                     self.editor.edits.remove(&r);
                 }
                 Some(e) if current.edits.get(&r) != Some(e) => {
-                    self.editor.edits.insert(r, SoundEdit::restored(e.source.clone(), e.gain_db, e.semitones));
+                    self.editor.edits.insert(r, SoundEdit::restored(e.source.clone(), e.gain_db, e.semitones, e.eq.clone()));
                     if e.needs_render() {
                         to_render.push(r);
                     }

@@ -87,6 +87,8 @@ pub enum Drag {
     Load,
     /// Curseur de l'éditeur de pistes.
     Slider(Slider),
+    /// Bande de l'égaliseur, dans son graphique.
+    Eq(usize),
 }
 
 /// Index du bundle : sons par catégorie, puis par banque.
@@ -150,6 +152,8 @@ pub struct AppState {
     /// Valeur de curseur saisie au clavier (volume, hauteur), et son champ.
     pub value_edit: Option<editor::ValueEdit>,
     pub value_focus: FocusHandle,
+    /// Fenêtre séparée de l'égaliseur, si elle est ouverte.
+    pub eq_window: Option<gpui::AnyWindowHandle>,
     pub tree_scroll: ScrollHandle,
     pub list_scroll: UniformListScrollHandle,
     pub side_open: bool,
@@ -213,6 +217,7 @@ impl AppState {
             search_focus: cx.focus_handle(),
             value_edit: None,
             value_focus: cx.focus_handle(),
+            eq_window: None,
             tree_scroll: ScrollHandle::new(),
             list_scroll: UniformListScrollHandle::new(),
             side_open: true,
@@ -460,6 +465,7 @@ impl AppState {
 
     pub fn restore_original(&mut self, r: SoundRef, cx: &mut Context<Self>) {
         self.checkpoint("Restaurer l'original", "Restore original");
+        self.stop_replacement(&[r], cx);
         self.forget_edit(r);
         if let Some(p) = self.project.as_mut() {
             p.clear_replacement(r);
@@ -628,6 +634,10 @@ impl AppState {
             Some(Drag::Rpm) => self.engine.set_rpm_from_mouse(pos.x),
             Some(Drag::Load) => self.engine.set_load_from_mouse(pos.x),
             Some(Drag::Slider(sl)) => self.slide(sl, pos.x),
+            Some(Drag::Eq(b)) => {
+                self.eq_drag(b, pos);
+                self.push_live_eq(cx);
+            }
             None => return,
         }
         cx.notify();
@@ -636,8 +646,10 @@ impl AppState {
     /// Bouton de la souris relâché n'importe où dans la fenêtre.
     pub fn mouse_released(&mut self, cx: &mut Context<Self>) {
         // Fin du réglage d'un curseur : le son est rendu avec la nouvelle valeur.
-        if let Some(Drag::Slider(sl)) = self.drag {
-            self.finish_slide(sl, cx);
+        match self.drag {
+            Some(Drag::Slider(sl)) => self.finish_slide(sl, cx),
+            Some(Drag::Eq(b)) => self.finish_slide(Slider::EqGain(b), cx),
+            _ => {}
         }
         self.drag = None;
         self.engine.throttle = false;

@@ -7,6 +7,7 @@
 //! - [`audio`] : analyse des fichiers audio fournis par l'utilisateur
 //! - [`encoder`] : encodage FSB5 (PCM natif, ou `fsbankcl` de FMOD pour Vorbis/FADPCM)
 //! - [`preview`] : décodage d'un son du jeu pour l'écouter ou l'exporter
+//! - [`eq`] : égaliseur 5 bandes appliqué aux sons remplacés
 //! - [`engine`] : simulateur moteur (API FMOD Studio) et carte des sons par régime
 //! - [`export`] : écriture du bundle modifié dans un dossier de sortie
 //! - [`workspace`] : projet `.cxssm` (dossier : original, mod, pistes importées et éditées)
@@ -14,6 +15,7 @@
 pub mod audio;
 pub mod encoder;
 pub mod engine;
+pub mod eq;
 pub mod error;
 pub mod export;
 pub mod fmod_install;
