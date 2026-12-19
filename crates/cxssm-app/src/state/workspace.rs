@@ -211,7 +211,7 @@ impl AppState {
                     ws::EditSource::File { path } => Source::File(w.abs(path)),
                     ws::EditSource::Recording { phase, rpm } => Source::Recording { phase: (*phase).into(), rpm: *rpm },
                 };
-                self.editor.edits.insert(*r, SoundEdit::restored(source, ed.gain_db, ed.semitones));
+                self.editor.edits.insert(*r, SoundEdit::restored(source, ed.gain_db, ed.semitones, ed.eq.clone()));
             }
         }
         for (phase, rel) in [(Phase::Acc, &w.manifest.recordings.acc), (Phase::Dec, &w.manifest.recordings.dec)] {
@@ -272,6 +272,7 @@ impl AppState {
                         },
                         gain_db: e.gain_db,
                         semitones: e.semitones,
+                        eq: e.eq.clone(),
                     });
                     Some(SoundEntry { bank: bank.name.clone(), sample: smp.name.clone(), file: w.rel(file), edit })
                 })

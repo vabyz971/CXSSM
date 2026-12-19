@@ -76,6 +76,10 @@ impl FmodInstall {
                 p = parent;
             }
         }
+        // Archive extraite dans un dossier du même nom (`fmodstudioapi…/fmodstudioapi…/api`).
+        if let Ok(entries) = std::fs::read_dir(path) {
+            candidates.extend(entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()));
+        }
         candidates.into_iter().find_map(|root| {
             let api = root.join("api");
             studio_lib(&api).is_file().then(|| Self { fsbank: fsbank_exe(&root), api, root })
@@ -162,7 +166,11 @@ mod tests {
             let inst = FmodInstall::from_path(&p).unwrap_or_else(|| panic!("{}", p.display()));
             assert_eq!(inst.root, root);
         }
-        assert!(FmodInstall::from_path(&tmp).is_none());
+        // Archive extraite dans un dossier du même nom : trouvée depuis le dossier parent.
+        assert_eq!(FmodInstall::from_path(&tmp).map(|i| i.root), Some(root));
+        let empty = tmp.join("vide");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert!(FmodInstall::from_path(&empty).is_none());
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 

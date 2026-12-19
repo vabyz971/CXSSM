@@ -11,6 +11,8 @@
 use gpui::{div, prelude::*, px, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Window};
 
 mod app_bar;
+mod eq_window;
+mod equalizer;
 mod fmod_setup;
 mod preferences;
 mod project_dialog;

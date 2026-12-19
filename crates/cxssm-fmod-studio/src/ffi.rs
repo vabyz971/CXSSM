@@ -3,7 +3,8 @@
 //! Signatures tirées de `fmod_studio.h` / `fmod.h` (API C, stable dans FMOD 2.x).
 
 use std::ffi::{c_char, c_void, CStr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::ptr::null_mut;
 
 use libloading::Library;
@@ -42,6 +43,8 @@ macro_rules! fmod_fns {
             _studio: Library,
             /// Version d'en-tête acceptée par la bibliothèque (ex. 0x00020400).
             pub version: u32,
+            /// Plugins FMOD du jeu, chargés dans chaque système (voir [`FmodLib::set_plugins`]).
+            plugins: Mutex<Vec<PathBuf>>,
             $( $field: unsafe extern "C" fn($($arg),*) -> R, )*
         }
 
@@ -56,7 +59,7 @@ macro_rules! fmod_fns {
                             .or_else(|_| core.get(concat!($sym, "\0").as_bytes()))
                             .map_err(|e| Error::Library(format!("{}: {e}", $sym)))?;
                     )*
-                    let mut lib = Self { _core: core, _studio: studio, version: 0, $( $field, )* };
+                    let mut lib = Self { _core: core, _studio: studio, version: 0, plugins: Mutex::new(Vec::new()), $( $field, )* };
                     lib.version = lib.detect_version()?;
                     Ok(lib)
                 }
@@ -88,6 +91,7 @@ fmod_fns! {
     ei_release: "FMOD_Studio_EventInstance_Release" => fn(Ptr),
     ei_group: "FMOD_Studio_EventInstance_GetChannelGroup" => fn(Ptr, *mut Ptr),
     core_set_output: "FMOD_System_SetOutput" => fn(Ptr, i32),
+    core_load_plugin: "FMOD_System_LoadPlugin" => fn(Ptr, *const c_char, *mut u32, u32),
     cg_num_channels: "FMOD_ChannelGroup_GetNumChannels" => fn(Ptr, *mut i32),
     cg_channel: "FMOD_ChannelGroup_GetChannel" => fn(Ptr, i32, *mut Ptr),
     cg_num_groups: "FMOD_ChannelGroup_GetNumGroups" => fn(Ptr, *mut i32),
@@ -153,6 +157,29 @@ impl FmodLib {
     pub(crate) fn set_output(&self, core: Ptr, out: i32) -> R {
         // SAFETY: système core valide, avant initialisation.
         unsafe { (self.core_set_output)(core, out) }
+    }
+
+    /// Plugins à charger dans chaque nouveau système : des banques du jeu en ont besoin
+    /// (ex. « CarX Granular Engine » des banques V8, V6, V12, I6 depuis la mise à jour de
+    /// décembre 2026 ; sans lui, FMOD refuse de les charger pour l'écoute).
+    pub fn set_plugins(&self, paths: Vec<PathBuf>) {
+        for p in &paths {
+            log::info!("plugin FMOD du jeu : {}", p.display());
+        }
+        *self.plugins.lock().unwrap_or_else(|e| e.into_inner()) = paths;
+    }
+
+    /// Charge les plugins du jeu dans un système core (avant son initialisation).
+    pub(crate) fn load_plugins(&self, core: Ptr) {
+        for p in self.plugins.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+            let Ok(path) = std::ffi::CString::new(p.to_string_lossy().as_bytes()) else { continue };
+            let mut handle = 0u32;
+            // SAFETY: système core valide, chemin C terminé par un zéro, sortie valide.
+            let r = unsafe { (self.core_load_plugin)(core, path.as_ptr(), &mut handle, 0) };
+            if r != 0 {
+                log::warn!("plugin FMOD {} non chargé (FMOD_RESULT {r})", p.display());
+            }
+        }
     }
 
     pub(crate) fn initialize(&self, sys: Ptr, channels: i32, studio_flags: u32) -> R {

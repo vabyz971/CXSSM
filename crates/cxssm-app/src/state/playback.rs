@@ -2,14 +2,15 @@
 //! calcul des spectres de fréquences affichés dans la liste.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cxssm_core::{preview, SoundRef};
 use gpui::{AppContext as _, Context};
 
 use super::AppState;
-use crate::player::Player;
+use super::editor::DryKey;
+use crate::player::{Player, SharedEq};
 
 /// Nombre de crêtes calculées par son.
 pub const SPECTRUM_BINS: usize = 96;
@@ -37,6 +38,14 @@ pub struct Playback {
     pub spectra: HashMap<SoundRef, Spectrum>,
     queue: VecDeque<SoundRef>,
     worker: bool,
+    /// Pré-écoute en direct d'un son édité : son rendu avant égaliseur et réglages partagés.
+    live: Option<LivePlay>,
+}
+
+struct LivePlay {
+    sound: SoundRef,
+    key: DryKey,
+    eq: SharedEq,
 }
 
 impl Playback {
@@ -48,6 +57,7 @@ impl Playback {
             spectra: HashMap::new(),
             queue: VecDeque::new(),
             worker: false,
+            live: None,
         }
     }
 
@@ -103,6 +113,17 @@ impl AppState {
             self.stop(cx);
             return;
         }
+        // Son édité déjà rendu : écouté avant égaliseur, filtré en direct.
+        if let (Some(dry), Some(edit)) = (self.editor.dry.get(&r).cloned(), self.editor.edits.get(&r)) {
+            let eq: SharedEq = Arc::new(Mutex::new((0, edit.eq.clone())));
+            let res = self.player_mut().and_then(|p| p.play_live(dry.pcm.clone(), dry.rate, dry.channels, eq.clone()));
+            let ok = res.is_ok();
+            self.after_play(res, Playing::Replacement(r), cx);
+            if ok {
+                self.playback.live = Some(LivePlay { sound: r, key: dry.key, eq });
+            }
+            return;
+        }
         let Some(path) = self.project.as_ref().and_then(|p| p.replacements.get(&r).cloned()) else { return };
         // Les sons de l'éditeur sont des boucles : on les écoute en boucle.
         let looped = self.editor.edits.contains_key(&r);
@@ -146,12 +167,51 @@ impl AppState {
         .detach();
     }
 
+    /// Arrête l'écoute du son de remplacement de l'un de ces sons (il va disparaître).
+    pub fn stop_replacement(&mut self, sounds: &[SoundRef], cx: &mut Context<Self>) {
+        if matches!(self.playback.playing, Some(Playing::Replacement(r)) if sounds.contains(&r)) {
+            self.stop(cx);
+        }
+    }
+
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         if let Some(p) = self.playback.player.as_mut() {
             p.stop();
         }
         self.playback.playing = None;
+        self.playback.live = None;
         cx.notify();
+    }
+
+    /// Les réglages de l'égaliseur du son écouté ont changé : la pré-écoute les applique.
+    pub fn push_live_eq(&mut self, cx: &mut Context<Self>) {
+        let Some(live) = &self.playback.live else { return };
+        let Some(edit) = self.editor.edits.get(&live.sound) else { return };
+        if let Ok(mut g) = live.eq.lock() {
+            if g.1 != edit.eq {
+                g.0 += 1;
+                g.1 = edit.eq.clone();
+            }
+        }
+        cx.notify();
+    }
+
+    /// Un son vient d'être rendu : s'il est écouté et que le son avant égaliseur a changé
+    /// (volume, hauteur, source), l'écoute reprend avec le nouveau rendu.
+    pub(super) fn on_rendered(&mut self, r: SoundRef, cx: &mut Context<Self>) {
+        if self.playback.playing != Some(Playing::Replacement(r)) {
+            return;
+        }
+        let same = match (&self.playback.live, self.editor.dry.get(&r)) {
+            (Some(live), Some(dry)) => live.sound == r && live.key == dry.key,
+            _ => false,
+        };
+        if same {
+            self.push_live_eq(cx);
+        } else {
+            self.stop(cx);
+            self.toggle_replacement(r, cx);
+        }
     }
 
     /// Enregistre le son d'origine en WAV (pour le retravailler dans un éditeur audio).

@@ -98,6 +98,40 @@ pub fn candidate_game_dirs() -> Vec<PathBuf> {
 }
 
 /// Tous les `fmod_assets_all.bundle` trouvés sur la machine.
+/// Plugins FMOD du jeu (ex. `libcx_granular_engine.so` / `cx_granular_engine.dll`), trouvés
+/// dans `…_Data/Plugins` à partir des bundles `hints` puis des installations détectées.
+/// Les banques qui s'en servent ne se chargent pas pour l'écoute sans eux.
+pub fn fmod_plugins(hints: &[&Path]) -> Vec<PathBuf> {
+    let ext = if cfg!(windows) {
+        "dll"
+    } else if cfg!(target_os = "macos") {
+        "dylib"
+    } else {
+        "so"
+    };
+    let bundles: Vec<PathBuf> = hints.iter().map(|p| p.to_path_buf()).chain(find_bundles()).collect();
+    for bundle in bundles {
+        let Some(data) = bundle.ancestors().find(|a| a.file_name().is_some_and(|n| n.to_string_lossy().ends_with("_Data"))) else {
+            continue;
+        };
+        let mut found = Vec::new();
+        for dir in [data.join("Plugins"), data.join("Plugins/x86_64")] {
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for e in entries.flatten() {
+                let p = e.path();
+                let name = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+                if name.contains("granular") && p.extension().is_some_and(|x| x == ext) {
+                    found.push(p);
+                }
+            }
+        }
+        if !found.is_empty() {
+            return found;
+        }
+    }
+    Vec::new()
+}
+
 pub fn find_bundles() -> Vec<PathBuf> {
     let mut all: Vec<PathBuf> = Vec::new();
     for dir in candidate_game_dirs() {

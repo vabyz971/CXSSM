@@ -103,6 +103,9 @@ pub struct EditEntry {
     pub gain_db: f32,
     #[serde(default)]
     pub semitones: f32,
+    /// Égaliseur 5 bandes (absent : neutre).
+    #[serde(default, skip_serializing_if = "crate::eq::Equalizer::is_default")]
+    pub eq: crate::eq::Equalizer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -490,7 +493,7 @@ mod tests {
             bank: "Flat".into(),
             sample: "sample_0007".into(),
             file: ws.rel(&imported),
-            edit: Some(EditEntry { source: EditSource::Recording { phase: Phase::Acc, rpm: 6225. }, gain_db: -1.5, semitones: 0.3 }),
+            edit: Some(EditEntry { source: EditSource::Recording { phase: Phase::Acc, rpm: 6225. }, gain_db: -1.5, semitones: 0.3, eq: Default::default() }),
         });
         ws.manifest.recordings.acc = Some("audio/recordings/acc.wav".into());
         ws.save().unwrap();

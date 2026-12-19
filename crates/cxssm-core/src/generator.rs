@@ -408,6 +408,26 @@ fn process_pcm(samples: &[f32], rate: u32, channels: u16, target: &Sample, gain_
     Generated { pcm, rate: target.frequency, channels: target.channels, source_rpm: 0., source_time: 0., shift: pitch }
 }
 
+/// Applique l'égaliseur à un son rendu. Renvoie la part d'échantillons saturés (0..1).
+pub fn apply_eq(g: &mut Generated, eq: &crate::eq::Equalizer) -> f32 {
+    if eq.is_flat() || g.pcm.is_empty() {
+        return 0.;
+    }
+    let ch = usize::from(g.channels.max(1));
+    let mut planes: Vec<Vec<f32>> =
+        (0..ch).map(|c| g.pcm.iter().skip(c).step_by(ch).map(|&v| f32::from(v) / 32768.).collect()).collect();
+    eq.process(&mut planes, g.rate);
+    let mut clipped = 0usize;
+    for (i, v) in g.pcm.iter_mut().enumerate() {
+        let x = planes[i % ch][i / ch] * 32767.;
+        if x.abs() > 32767. {
+            clipped += 1;
+        }
+        *v = x.round().clamp(-32768., 32767.) as i16;
+    }
+    clipped as f32 / g.pcm.len() as f32
+}
+
 /// Niveau RMS (-1..1) d'un son du jeu, tous canaux confondus.
 pub fn sample_rms(codec: Codec, sample: &Sample) -> Result<f32> {
     let pcm = preview::pcm16(codec, sample)?;
