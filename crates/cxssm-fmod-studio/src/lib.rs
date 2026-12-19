@@ -119,6 +119,7 @@ impl System {
         };
         let sys = Self { lib, raw };
         check("System_SetOutput", sys.lib.set_output(core, out_type))?;
+        sys.lib.load_plugins(core);
         check("Studio_System_Initialize", sys.lib.initialize(raw, 512, studio_flags))?;
         Ok(sys)
     }

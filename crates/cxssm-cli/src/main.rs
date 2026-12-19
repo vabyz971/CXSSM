@@ -187,6 +187,7 @@ fn main() -> Result<()> {
             let fmod = cxssm_core::FmodInstall::resolve(None)
                 .context("FMOD Engine introuvable : installez-le ou définissez CXSSM_FMOD_API")?;
             let lib = engine::load_library(&fmod.api)?;
+            lib.set_plugins(cxssm_core::game::fmod_plugins(&[bundle.as_path()]));
             let p = ModProject::open(&bundle)?;
             let data = engine::EngineData::from_project(&p);
             let events = engine::list_events(&lib, &data)?;
@@ -221,6 +222,7 @@ fn main() -> Result<()> {
             use cxssm_core::engine;
             let fmod = cxssm_core::FmodInstall::resolve(None).context("FMOD Engine introuvable")?;
             let lib = engine::load_library(&fmod.api)?;
+            lib.set_plugins(cxssm_core::game::fmod_plugins(&[bundle.as_path()]));
             let p = ModProject::open(&bundle)?;
             let data = engine::EngineData::from_project(&p);
             let events = engine::list_events(&lib, &data)?;
@@ -255,6 +257,7 @@ fn main() -> Result<()> {
             use cxssm_core::{engine, generator as gen};
             let fmod = cxssm_core::FmodInstall::resolve(None).context("FMOD Engine introuvable")?;
             let lib = engine::load_library(&fmod.api)?;
+            lib.set_plugins(cxssm_core::game::fmod_plugins(&[bundle.as_path()]));
             let mut p = ModProject::open(&bundle)?;
             let data = engine::EngineData::from_project(&p);
             let events = engine::list_events(&lib, &data)?;

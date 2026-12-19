@@ -236,7 +236,19 @@ impl AppState {
             match api {
                 None => e.error = Some(not_found.into()),
                 Some(dir) => match engine::load_library(&dir) {
-                    Ok(lib) => e.lib = Some(lib),
+                    Ok(lib) => {
+                        // Plugins du jeu : cherchés près du bundle du jeu (projet, réglages).
+                        let mut hints: Vec<std::path::PathBuf> = self.settings.bundle_path.iter().cloned().collect();
+                        if let Some(g) = self.workspace.as_ref().and_then(|w| w.manifest.game_bundle.clone()) {
+                            hints.push(g);
+                        }
+                        if let Some(p) = &self.project {
+                            hints.push(p.source.clone());
+                        }
+                        let hints: Vec<&std::path::Path> = hints.iter().map(|p| p.as_path()).collect();
+                        lib.set_plugins(cxssm_core::game::fmod_plugins(&hints));
+                        e.lib = Some(lib);
+                    }
                     Err(err) => e.error = Some(format!("FMOD : {err}").into()),
                 },
             }
