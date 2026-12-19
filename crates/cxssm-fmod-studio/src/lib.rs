@@ -96,8 +96,7 @@ pub struct System {
     raw: *mut c_void,
 }
 
-// L'API FMOD Studio est thread-safe (sauf FMOD_STUDIO_INIT_SYNCHRONOUS_UPDATE, que
-// l'on n'utilise qu'avec un système possédé par un seul thread).
+// L'API FMOD Studio est thread-safe (sa mise à jour tourne dans son propre thread).
 unsafe impl Send for System {}
 
 /// Banque chargée dans un [`System`].
@@ -113,10 +112,12 @@ unsafe impl Send for Instance {}
 impl System {
     pub fn new(lib: Arc<FmodLib>, output: Output) -> Result<Self> {
         let (raw, core) = lib.create_system()?;
-        let (out_type, studio_flags) = match output {
-            Output::Speakers => (ffi::OUTPUT_AUTODETECT, 0),
-            Output::Analysis => (ffi::OUTPUT_NOSOUND_NRT, ffi::STUDIO_INIT_SYNCHRONOUS_UPDATE),
+        let out_type = match output {
+            Output::Speakers => ffi::OUTPUT_AUTODETECT,
+            Output::Analysis => ffi::OUTPUT_NOSOUND_NRT,
         };
+        // Plugins du jeu absents (macOS, jeu non installé) : les banques se chargent quand même.
+        let studio_flags = ffi::STUDIO_INIT_ALLOW_MISSING_PLUGINS;
         let sys = Self { lib, raw };
         check("System_SetOutput", sys.lib.set_output(core, out_type))?;
         sys.lib.load_plugins(core);
